@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { UserPlus, UserMinus, UserCheck, Search, Building, Phone, Briefcase, User, FileSpreadsheet, Upload, Download, Users, RefreshCw } from 'lucide-react';
+import { getProjectContactSlots } from '../../lib/customerContacts';
 
 const ContactsTab = ({ canEdit, supabase, fetchContactsData, contactsData, setNotification, salesData = [], onSyncContact }) => {
     const [isAddMode, setIsAddMode] = useState(false);
@@ -12,7 +13,7 @@ const ContactsTab = ({ canEdit, supabase, fetchContactsData, contactsData, setNo
         customer: ''
     });
     const [editingId, setEditingId] = useState(null);
-    const [editingOriginalName, setEditingOriginalName] = useState('');
+    const [editingOriginalContact, setEditingOriginalContact] = useState(null);
     const [isSaving, setIsSaving] = useState(false);
     const [syncProjects, setSyncProjects] = useState(true); // 프로젝트 동기화 여부
 
@@ -22,13 +23,12 @@ const ContactsTab = ({ canEdit, supabase, fetchContactsData, contactsData, setNo
         (c.team || '').toLowerCase().includes(searchTerm.toLowerCase())
     );
 
-    // 이름으로 연결된 프로젝트 수 계산
-    const getLinkedProjectCount = (contactName) => {
-        if (!salesData.length) return 0;
-        return salesData.filter(p =>
-            p.customerContact === contactName || p.customerContact2 === contactName
-        ).length;
-    };
+    const linkedProjects = editingOriginalContact
+        ? salesData
+            .map(project => ({ project, slots: getProjectContactSlots(project, editingOriginalContact, contactsData) }))
+            .filter(({ slots }) => slots.length > 0)
+        : [];
+    const shouldSync = syncProjects && linkedProjects.length > 0 && onSyncContact;
 
     const downloadTemplate = async () => {
         const XLSX = await import('xlsx');
@@ -103,12 +103,12 @@ const ContactsTab = ({ canEdit, supabase, fetchContactsData, contactsData, setNo
             }
 
             // ── 프로젝트 동기화: 수정 모드 + syncProjects 체크된 경우 ──
-            if (editingId && syncProjects && editingOriginalName && onSyncContact) {
-                await onSyncContact(editingOriginalName, formData);
+            if (shouldSync) {
+                await onSyncContact(editingOriginalContact, formData);
             }
 
             setFormData({ name: '', team: '', position: '', phone: '', customer: '' });
-            setEditingOriginalName('');
+            setEditingOriginalContact(null);
             setIsAddMode(false);
             setEditingId(null);
             fetchContactsData();
@@ -126,8 +126,8 @@ const ContactsTab = ({ canEdit, supabase, fetchContactsData, contactsData, setNo
                 localStorage.setItem('iru_contacts', JSON.stringify(current));
 
                 // 로컬 저장 시에도 프로젝트 동기화
-                if (editingId && syncProjects && editingOriginalName && onSyncContact) {
-                    await onSyncContact(editingOriginalName, formData);
+                if (shouldSync) {
+                    await onSyncContact(editingOriginalContact, formData);
                 }
 
                 setNotification({
@@ -136,7 +136,7 @@ const ContactsTab = ({ canEdit, supabase, fetchContactsData, contactsData, setNo
                 });
 
                 setFormData({ name: '', team: '', position: '', phone: '', customer: '' });
-                setEditingOriginalName('');
+                setEditingOriginalContact(null);
                 setIsAddMode(false);
                 setEditingId(null);
                 fetchContactsData();
@@ -158,7 +158,7 @@ const ContactsTab = ({ canEdit, supabase, fetchContactsData, contactsData, setNo
             customer: contact.customer || ''
         });
         setEditingId(contact.id);
-        setEditingOriginalName(contact.name); // 수정 전 원본 이름 저장
+        setEditingOriginalContact(contact);
         setSyncProjects(true);
         setIsAddMode(true);
     };
@@ -180,11 +180,6 @@ const ContactsTab = ({ canEdit, supabase, fetchContactsData, contactsData, setNo
             setNotification({ type: 'error', message: '삭제 실패' });
         }
     };
-
-    // 수정 모드에서 연결된 프로젝트 미리보기
-    const linkedProjects = editingOriginalName
-        ? salesData.filter(p => p.customerContact === editingOriginalName || p.customerContact2 === editingOriginalName)
-        : [];
 
     return (
         <div className="animate-fade">
@@ -221,7 +216,7 @@ const ContactsTab = ({ canEdit, supabase, fetchContactsData, contactsData, setNo
                             />
                             <button className="btn btn-primary" onClick={() => {
                                 setIsAddMode(!isAddMode);
-                                if (!isAddMode) { setFormData({ name: '', team: '', position: '', phone: '', customer: '' }); setEditingId(null); setEditingOriginalName(''); }
+                                if (!isAddMode) { setFormData({ name: '', team: '', position: '', phone: '', customer: '' }); setEditingId(null); setEditingOriginalContact(null); }
                             }}>
                                 {isAddMode ? '목록으로 돌아가기' : <><UserPlus size={18} /> 담당자 등록</>}
                             </button>
@@ -326,7 +321,7 @@ const ContactsTab = ({ canEdit, supabase, fetchContactsData, contactsData, setNo
 
                                 {linkedProjects.length > 0 && (
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
-                                        {linkedProjects.slice(0, 4).map(p => (
+                                        {linkedProjects.slice(0, 4).map(({ project: p, slots }) => (
                                             <div key={p.id} style={{
                                                 display: 'flex', alignItems: 'center', gap: '0.5rem',
                                                 fontSize: '0.75rem', color: syncProjects ? '#c7d2fe' : '#475569',
@@ -340,11 +335,11 @@ const ContactsTab = ({ canEdit, supabase, fetchContactsData, contactsData, setNo
                                                 <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.project}</span>
                                                 <span style={{
                                                     fontSize: '0.65rem', padding: '0.1rem 0.4rem', borderRadius: '4px',
-                                                    background: p.customerContact === editingOriginalName ? 'rgba(52,211,153,0.12)' : 'rgba(251,146,60,0.12)',
-                                                    color: p.customerContact === editingOriginalName ? '#34d399' : '#fb923c',
+                                                    background: slots.includes('customerContact') ? 'rgba(52,211,153,0.12)' : 'rgba(251,146,60,0.12)',
+                                                    color: slots.includes('customerContact') ? '#34d399' : '#fb923c',
                                                     fontWeight: '700'
                                                 }}>
-                                                    {p.customerContact === editingOriginalName ? '주담당자' : '부담당자'}
+                                                    {slots.length === 2 ? '주·부담당자' : slots[0] === 'customerContact' ? '주담당자' : '부담당자'}
                                                 </span>
                                             </div>
                                         ))}
@@ -365,7 +360,7 @@ const ContactsTab = ({ canEdit, supabase, fetchContactsData, contactsData, setNo
                         )}
 
                         <div style={{ display: 'flex', gap: '1rem', marginTop: '2rem' }}>
-                            <button type="button" className="btn btn-ghost" style={{ flex: 1 }} onClick={() => { setIsAddMode(false); setEditingOriginalName(''); }} disabled={isSaving}>취소</button>
+                            <button type="button" className="btn btn-ghost" style={{ flex: 1 }} onClick={() => { setIsAddMode(false); setEditingOriginalContact(null); }} disabled={isSaving}>취소</button>
                             <button type="submit" className="btn btn-primary" style={{ flex: 2 }} disabled={isSaving}>
                                 {isSaving ? '저장 중...' : (editingId ? `수정 완료${syncProjects && linkedProjects.length > 0 ? ` (+프로젝트 ${linkedProjects.length}건 동기화)` : ''}` : '정보 저장')}
                             </button>
@@ -389,7 +384,9 @@ const ContactsTab = ({ canEdit, supabase, fetchContactsData, contactsData, setNo
                             </thead>
                             <tbody>
                                 {filteredContacts.map(contact => {
-                                    const linked = getLinkedProjectCount(contact.name);
+                                    const linked = salesData.filter(project =>
+                                        getProjectContactSlots(project, contact, contactsData).length > 0
+                                    ).length;
                                     return (
                                         <tr key={contact.id} className="table-row-hover">
                                             <td style={{ fontWeight: '700' }}>

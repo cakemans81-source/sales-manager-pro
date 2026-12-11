@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useTransition, useCallback, lazy, 
 import { Plus, Check, AlertCircle, Database, Menu, Star, GitMerge } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { toggleStar } from '../lib/auth';
+import { getProjectContactSlots } from '../lib/customerContacts';
 
 import './Dashboard.css';
 
@@ -228,7 +229,7 @@ const Dashboard = ({ user, onLogout, users, onApproveUser, onRejectUser, onChang
   const fetchContactsData = async () => {
     try {
       if (supabase) {
-        const { data, error } = await supabase.from('customer_contacts').select('*').order('name');
+        const { data, error } = await supabase.from('customer_contacts').select('*').order('name').order('customer').order('id');
         if (error) {
           console.warn('DB 담당자 로드 실패(테이블 미생성 등):', error.message);
           const local = localStorage.getItem('iru_contacts');
@@ -926,57 +927,69 @@ const Dashboard = ({ user, onLogout, users, onApproveUser, onRejectUser, onChang
   };
 
   // ── 담당자 수정 시 연결된 프로젝트 동기화 ──
-  const handleSyncContact = async (originalName, updatedContact) => {
+  const handleSyncContact = async (originalContact, updatedContact) => {
     try {
-      // 주담당자(customerContact)가 originalName인 프로젝트 수정
-      const primaryMatches = salesData.filter(p => p.customerContact === originalName);
-      const secondaryMatches = salesData.filter(p => p.customerContact2 === originalName);
-
-      if (supabase) {
-        const updates = [];
-        if (primaryMatches.length > 0) {
-          updates.push(
-            supabase.from('sales_data')
-              .update({
-                customerContact: updatedContact.name,
-                customerPosition: updatedContact.position,
-                customerPhone: updatedContact.phone
-              })
-              .in('id', primaryMatches.map(p => p.id))
-          );
-        }
-        if (secondaryMatches.length > 0) {
-          updates.push(
-            supabase.from('sales_data')
-              .update({
-                customerContact2: updatedContact.name,
-                customerPosition2: updatedContact.position,
-                customerPhone2: updatedContact.phone
-              })
-              .in('id', secondaryMatches.map(p => p.id))
-          );
-        }
-        if (updates.length > 0) {
-          const results = await Promise.all(updates);
-          const hasError = results.some(r => r.error);
-          if (hasError) throw new Error('일부 프로젝트 업데이트 실패');
+      const fieldsBySlot = {
+        customerContact: ['customerPosition', 'customerPhone'],
+        customerContact2: ['customerPosition2', 'customerPhone2']
+      };
+      const batches = new Map();
+      for (const project of salesData) {
+        const slots = getProjectContactSlots(project, originalContact, contactsData);
+        for (const slot of slots) {
+          const [positionField, phoneField] = fieldsBySlot[slot];
+          const before = {
+            customer: project.customer,
+            [slot]: project[slot],
+            [positionField]: project[positionField],
+            [phoneField]: project[phoneField]
+          };
+          const key = JSON.stringify(before);
+          if (!batches.has(key)) {
+            batches.set(key, {
+              ids: [], before,
+              after: {
+                [slot]: updatedContact.name,
+                [positionField]: updatedContact.position,
+                [phoneField]: updatedContact.phone
+              }
+            });
+          }
+          batches.get(key).ids.push(project.id);
         }
       }
 
-      // 로컬 salesData도 즉시 반영
-      setSalesData(prev => prev.map(p => {
-        if (p.customerContact === originalName) {
-          return { ...p, customerContact: updatedContact.name, customerPosition: updatedContact.position, customerPhone: updatedContact.phone };
+      const results = await Promise.all([...batches.values()].map(async ({ ids, before, after }) => {
+        if (!supabase) return { ids, after, skipped: 0 };
+
+        // 조회 후 다른 사용자가 이 담당자 칸을 수정했으면 덮어쓰지 않는다.
+        let query = supabase.from('sales_data').update(after).in('id', ids);
+        for (const [field, value] of Object.entries(before)) {
+          query = value == null ? query.is(field, null) : query.eq(field, value);
         }
-        if (p.customerContact2 === originalName) {
-          return { ...p, customerContact2: updatedContact.name, customerPosition2: updatedContact.position, customerPhone2: updatedContact.phone };
-        }
-        return p;
+        const { data, error } = await query.select('id');
+        const updatedIds = error ? [] : (data || []).map(row => row.id);
+        return { ids: updatedIds, after, skipped: ids.length - updatedIds.length };
       }));
 
-      const total = primaryMatches.length + secondaryMatches.length;
-      if (total > 0) {
-        setNotification({ type: 'success', message: `담당자 정보 및 연결된 프로젝트 ${total}건 동기화 완료` });
+      const updatesById = new Map();
+      let skipped = 0;
+      for (const { ids, after, skipped: skippedInBatch } of results) {
+        skipped += skippedInBatch;
+        for (const id of ids) {
+          updatesById.set(id, { ...updatesById.get(id), ...after });
+        }
+      }
+
+      if (updatesById.size > 0) {
+        setSalesData(prev => prev.map(project =>
+          updatesById.has(project.id) ? { ...project, ...updatesById.get(project.id) } : project
+        ));
+      }
+      if (skipped > 0) {
+        setNotification({ type: 'error', message: `담당자 정보는 저장됐습니다. 프로젝트 담당자 항목 ${skipped}건은 동기화하지 못했습니다.` });
+      } else if (updatesById.size > 0) {
+        setNotification({ type: 'success', message: `담당자 정보 및 연결된 프로젝트 ${updatesById.size}건 동기화 완료` });
       }
     } catch (err) {
       console.error('프로젝트 동기화 실패:', err);

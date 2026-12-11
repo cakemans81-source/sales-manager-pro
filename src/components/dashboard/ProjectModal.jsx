@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { X, Plus, Trash2, Save, Upload, FileText, Loader, Image, LayoutGrid, FileImage, Receipt, Printer, ClipboardList, FolderOpen } from 'lucide-react';
 import DeliveryNoteModal from './DeliveryNoteModal';
 import {
@@ -9,6 +9,51 @@ import {
     uploadTransactionStatementImage, deleteTransactionStatementImage
 } from '../../lib/supabaseStorage';
 import { openOneDriveFolder, ONEDRIVE_EXPLORER_HINT } from '../../lib/onedrive';
+import { getContactsWithName } from '../../lib/customerContacts';
+
+const ProjectContactInput = ({ id, label, labelStyle, placeholder, name, contacts, onChange }) => {
+    const [selectedId, setSelectedId] = useState('');
+    const matches = getContactsWithName(contacts, name);
+
+    return (
+        <div className="input-group">
+            <label htmlFor={id} style={labelStyle}>{label}</label>
+            <input
+                id={id}
+                type="text"
+                className="input-field"
+                list="contact-list"
+                value={name}
+                onChange={e => {
+                    const value = e.target.value;
+                    const candidates = getContactsWithName(contacts, value);
+                    setSelectedId('');
+                    onChange(value, candidates.length === 1 && candidates[0].name === value ? candidates[0] : null);
+                }}
+                placeholder={placeholder}
+            />
+            {matches.length > 1 && (
+                <select
+                    className="input-field"
+                    aria-label={`${label} 동명이인 선택`}
+                    value={selectedId}
+                    onChange={e => {
+                        const contact = matches.find(candidate => String(candidate.id) === e.target.value);
+                        setSelectedId(e.target.value);
+                        onChange(contact?.name || name, contact);
+                    }}
+                >
+                    <option value="">고객사·소속을 확인하고 담당자 선택</option>
+                    {matches.map(contact => (
+                        <option key={contact.id} value={contact.id}>
+                            {[contact.customer, contact.team, contact.position, contact.phone].filter(Boolean).join(' · ')}
+                        </option>
+                    ))}
+                </select>
+            )}
+        </div>
+    );
+};
 
 const ProjectModal = ({
     editingItemId,
@@ -24,6 +69,7 @@ const ProjectModal = ({
     processDataSave,
     contactsData = []
 }) => {
+    const contactNames = useMemo(() => [...new Set(contactsData.map(contact => contact.name))], [contactsData]);
     const [pdfUploading, setPdfUploading] = useState(false);
     const [pdfError, setPdfError] = useState('');
     const pdfInputRef = useRef(null);
@@ -523,19 +569,21 @@ const ProjectModal = ({
 
                                 {/* 담당자 1 */}
                                 <div style={{ background: 'rgba(99,102,241,0.05)', padding: '1rem', borderRadius: '12px', marginBottom: '1rem', border: '1px solid rgba(99,102,241,0.1)' }}>
-                                    <div className="input-group">
-                                        <label style={{ color: '#818cf8', fontWeight: '800' }}>고객사 담당자 1 (주담당자)</label>
-                                        <input type="text" className="input-field" list="contact-list"
-                                            value={formData.customerContact}
-                                            onChange={(e) => {
-                                                const name = e.target.value;
-                                                const contact = contactsData.find(c => c.name === name);
-                                                if (contact) {
-                                                    setFormData({ ...formData, customerContact: name, customerPosition: contact.position || '', customerPhone: contact.phone || '', customer: contact.customer || formData.customer });
-                                                } else { setFormData({ ...formData, customerContact: name }); }
-                                            }}
-                                            placeholder="성함을 입력하거나 목록에서 선택하세요" />
-                                    </div>
+                                    <ProjectContactInput
+                                        id="project-contact-primary"
+                                        label="고객사 담당자 1 (주담당자)"
+                                        labelStyle={{ color: '#818cf8', fontWeight: '800' }}
+                                        name={formData.customerContact}
+                                        contacts={contactsData}
+                                        onChange={(name, contact) => setFormData(prev => ({
+                                            ...prev,
+                                            customerContact: name,
+                                            customerPosition: contact?.position || '',
+                                            customerPhone: contact?.phone || '',
+                                            customer: contact?.customer || prev.customer
+                                        }))}
+                                        placeholder="성함을 입력하거나 목록에서 선택하세요"
+                                    />
                                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginTop: '0.6rem' }}>
                                         <div className="input-group">
                                             <label style={{ fontSize: '0.7rem' }}>직급</label>
@@ -550,19 +598,20 @@ const ProjectModal = ({
 
                                 {/* 담당자 2 */}
                                 <div style={{ background: 'rgba(255,255,255,0.02)', padding: '1rem', borderRadius: '12px', marginBottom: '1.25rem', border: '1px solid rgba(255,255,255,0.05)' }}>
-                                    <div className="input-group">
-                                        <label style={{ color: '#94a3b8' }}>고객사 담당자 2 (부담당자 - 선택)</label>
-                                        <input type="text" className="input-field" list="contact-list"
-                                            value={formData.customerContact2 || ''}
-                                            onChange={(e) => {
-                                                const name = e.target.value;
-                                                const contact = contactsData.find(c => c.name === name);
-                                                if (contact) {
-                                                    setFormData({ ...formData, customerContact2: name, customerPosition2: contact.position || '', customerPhone2: contact.phone || '' });
-                                                } else { setFormData({ ...formData, customerContact2: name }); }
-                                            }}
-                                            placeholder="추가 담당자가 있을 경우 입력하세요" />
-                                    </div>
+                                    <ProjectContactInput
+                                        id="project-contact-secondary"
+                                        label="고객사 담당자 2 (부담당자 - 선택)"
+                                        labelStyle={{ color: '#94a3b8' }}
+                                        name={formData.customerContact2 || ''}
+                                        contacts={contactsData}
+                                        onChange={(name, contact) => setFormData(prev => ({
+                                            ...prev,
+                                            customerContact2: name,
+                                            customerPosition2: contact?.position || '',
+                                            customerPhone2: contact?.phone || ''
+                                        }))}
+                                        placeholder="추가 담당자가 있을 경우 입력하세요"
+                                    />
                                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginTop: '0.6rem' }}>
                                         <div className="input-group">
                                             <label style={{ fontSize: '0.7rem' }}>직급</label>
@@ -576,7 +625,7 @@ const ProjectModal = ({
                                 </div>
 
                                 <datalist id="contact-list">
-                                    {contactsData.map(c => (<option key={c.id} value={c.name}>{c.customer} - {c.position}</option>))}
+                                    {contactNames.map(name => <option key={name} value={name} />)}
                                 </datalist>
 
                                 {/* 공용 OneDrive(SharePoint) 견적자료 폴더 열기 + 끌어다 놓기 안내 */}
